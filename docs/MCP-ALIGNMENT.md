@@ -16,9 +16,11 @@ rows:
   answer. Of the request headers it removes only the credential
   headers (`Authorization`, `Cookie`, `Proxy-Authorization`), hop-by-hop
   headers, and method-override headers, plus any header
-  `gateway.config.stripRequestHeaders` names ([SPEC-0044](../specs/0044-strict-forwarding/spec.md));
-  of the response it returns only the MCP headers clients need and those
-  `gateway.config.allowResponseHeaders` adds
+  `gateway.config.stripRequestHeaders` names ([SPEC-0044](../specs/0044-strict-forwarding/spec.md)).
+  When policy filtering applies to `tools/list`, it also removes the client's
+  `Accept-Encoding` header, including `identity`, so the filter can read the
+  uncompressed answer. Of the response it returns only the MCP headers
+  clients need and those `gateway.config.allowResponseHeaders` adds
   ([Gateway behaviour](components/gateway/README.md#behaviour)).
 - The **Operator** runs one short MCP client session per `Ready` server to
   list its tools and record its reported identity
@@ -43,10 +45,12 @@ or `Mcp-Name` header disagrees with the body.
 The protocol version header is checked on every request. The `Mcp-Method` and
 `Mcp-Name` cross-checks and the name checks need the parsed body, so a POST
 body larger than 1 MiB is forwarded without them, or refused (`400`) when a
-policy is on because the policy cannot classify it. Independently, any
-request body over `gateway.config.maxRequestBytes` (4 MiB by default) is
-refused with `413`: a known `Content-Length` before any of the body is read,
-and a body sent without one when it reaches the limit
+policy is on because the policy cannot classify it. A known `Content-Length`
+over `gateway.config.maxRequestBytes` (4 MiB by default) gets `413` before
+any of the body is read. A body sent without a known length is limited as it
+is read, but an earlier check can refuse it first: with policy on, a chunked
+5 MiB JSON POST gets `400` after the inspection limit because the policy
+cannot classify it, rather than reaching the 4 MiB limit for `413`
 ([SPEC-0038](../specs/0038-gateway-request-size-limit/spec.md)).
 
 ## Status labels
@@ -79,7 +83,7 @@ neither a SEP nor a linked PR is marked as such.
 | --- | --- | --- | --- |
 | [SEP-2567](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2567): remove protocol-level sessions and `Mcp-Session-Id`; list endpoints no longer vary per connection | Removed | Passed through | The Gateway creates no session of its own and requires none. It forwards `Mcp-Session-Id` for a server that still uses one; with MCP client authentication on it binds the ID to its caller ([SPEC-0042](../specs/0042-caller-bound-sessions/spec.md)), and with `sessionAffinity: MCPSession` it sends the session to the pod that started it ([SPEC-0026](../specs/0026-mcp-session-affinity/spec.md)). A 2026-only server simply gets no session. |
 | [SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575): make MCP stateless; remove `initialize` and `notifications/initialized`; version, capabilities, and identity travel in `_meta`; version mismatches use `UnsupportedProtocolVersionError` | Removed, Changed | Passed through | The Gateway forwards `initialize` and reads no `_meta`, so it neither requires nor checks the version, capabilities, client info, or server info those fields carry. It validates only the `MCP-Protocol-Version` header against its known versions and answers an unknown version with `400` and the supported list (on a POST, as JSON-RPC `-32600`), not `UnsupportedProtocolVersionError`. The Operator's discovery client still starts with `initialize` and offers `2025-06-18` ([Operator tool discovery](components/operator/README.md#tool-discovery)). |
-| [SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575): add `server/discover` | New | Passed through | The Gateway forwards `server/discover` and counts a `-32601` answer to it as a normal answer, not an error, so probing a server that lacks it does not raise the route's error rate. A `POST` that calls it must carry `Mcp-Method` from `2026-07-28` like any other. The Operator does not call it; discovery still begins with `initialize`. A server that speaks only `2026-07-28` and refuses `initialize` is not discovered by Kavrynt, and no test covers that case: the e2e and example servers answer `2025-06-18` ([Operator tool discovery](components/operator/README.md#tool-discovery)). |
+| [SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575): add `server/discover` | New | Passed through | The Gateway forwards `server/discover` and counts a `-32601` answer carried by a successful HTTP response as a normal answer, not an error, so that probe does not raise the route's error rate. HTTP errors still count as errors; HTTP `400` with `-32601` is `client_error`. A `POST` that calls it must carry `Mcp-Method` from `2026-07-28` like any other. The Operator does not call it; discovery still begins with `initialize`. A server that speaks only `2026-07-28` and refuses `initialize` is not discovered by Kavrynt, and no test covers that case: the e2e and example servers answer `2025-06-18` ([Operator tool discovery](components/operator/README.md#tool-discovery)). |
 | [SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575): replace the GET stream and `resources/subscribe`/`resources/unsubscribe` with a long-lived `subscriptions/listen` POST-response stream | New, Removed | Passed through | A `subscriptions/listen` POST is forwarded, and its `text/event-stream` response is flushed event by event for as long as the client stays connected ([Gateway behaviour](components/gateway/README.md#behaviour)). The Gateway does not implement subscriptions. It still accepts `GET` and `DELETE`; a 2026 server's `405` to either is passed back and counted as `ok` ([SPEC-0018](../specs/0018-streamable-http-routing/spec.md)). |
 | [SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575): remove `ping`, `logging/setLevel`, and `notifications/roots/list_changed` | Removed | Passed through | The Gateway has no special handling and does not block these messages. A policy can decide on the POST carrying one ([SPEC-0012](../specs/0012-tool-authorization-policy/spec.md)), and an audit event records its method ([SPEC-0013](../specs/0013-audit-events/spec.md)). |
 | [SEP-2575](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/2575): remove SSE stream resumability, event IDs, and `Last-Event-ID` | Removed | Passed through | `Last-Event-ID` is forwarded unchanged ([SPEC-0018](../specs/0018-streamable-http-routing/spec.md)). The Gateway keeps no resumption state and does not redeliver messages; a server that ignores the header, as the revision says, is unaffected. |
@@ -136,7 +140,7 @@ neither a SEP nor a linked PR is marked as such.
 
 | Change | MCP spec | Kavrynt status | What Kavrynt does |
 | --- | --- | --- | --- |
-| [PR #416](https://github.com/modelcontextprotocol/specification/pull/416): remove JSON-RPC batching | Removed | Enforced | With `strictProtocol: true` (the default), a JSON array body gets `400`. The Gateway refuses batches for every protocol version it accepts, not only for `2025-06-18`; with `strictProtocol: false` it forwards them unless a policy is on, in which case a body it cannot classify is still refused ([SPEC-0018](../specs/0018-streamable-http-routing/spec.md), [SPEC-0012](../specs/0012-tool-authorization-policy/spec.md)). |
+| [PR #416](https://github.com/modelcontextprotocol/specification/pull/416): remove JSON-RPC batching | Removed | Enforced | With `strictProtocol: true` (the default), a JSON array body gets `400` when its opening `[` appears in the inspected prefix. This check applies to every accepted protocol version, not only `2025-06-18`. If leading whitespace fills the inspected prefix (1 MiB plus one byte), the batch is not detected and is forwarded with policy off, subject to the request size limit. With `strictProtocol: false`, batches are forwarded unless a policy is on; a policy refuses a body it cannot classify ([SPEC-0018](../specs/0018-streamable-http-routing/spec.md), [SPEC-0012](../specs/0012-tool-authorization-policy/spec.md)). |
 | [PR #371](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/371): structured tool output | New | Passed through | The Gateway forwards `outputSchema` and `structuredContent` unchanged. The Operator records a tool's `inputSchema` only, not its output schema ([Operator tool discovery](components/operator/README.md#tool-discovery)). |
 | [PR #338](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/338): MCP servers as OAuth resource servers, with Protected Resource Metadata | New | Enforced | With MCP client authentication on, the Gateway is the resource server, serves the route's Protected Resource Metadata, and answers `401` with a `resource_metadata` URL ([SPEC-0006](../specs/0006-mcp-client-authentication/spec.md)). |
 | [PR #734](https://github.com/modelcontextprotocol/modelcontextprotocol/pull/734): Resource Indicators (RFC 8707) | New | Enforced | A token is accepted only when its `aud` contains the route's resource URI, `<resourceURL>/mcp/<namespace>.<name>`; the opt-in Gateway audience adds a base-URL audience for listed routes ([SPEC-0006](../specs/0006-mcp-client-authentication/spec.md), [SPEC-0031](../specs/0031-gateway-audience/spec.md)). |

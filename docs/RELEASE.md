@@ -56,6 +56,9 @@ gh run list -R kavrynt/kavrynt --branch develop --workflow qa.yml --limit 1
 #    any revision newer than the newest one there, update rows whose Kavrynt
 #    behavior changed, and confirm every spec it cites is still Implemented in
 #    specs/README.md.
+#    If edits are needed, commit them and land them on develop through a pull
+#    request before promotion. Confirm the updated develop commit passes
+#    make qa and CI.
 
 # 3. Promote develop to main.
 git switch main && git pull --ff-only
